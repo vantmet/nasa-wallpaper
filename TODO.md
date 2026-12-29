@@ -34,7 +34,7 @@ Implementation plan derived from [GLOSSARY.md](./GLOSSARY.md) and the decisions 
   - Continue on per-image errors and return a non-zero exit status if any download failed.
   - Add tests using `httptest.Server` covering dry-run, partial failure + retry, non-redownload on second run, and deleted-file skipping.
 
-- [ ] **Implement CLI entrypoint & output**
+- [x] **Implement CLI entrypoint & output**
   - Support `nasa-wallpapers [flags] [target-dir]` with `<target-dir>` defaulting to `~/.config/nasa-wallpapers`.
   - Wire flags: `--variant`, `--state-file`, `--dry-run`, `--verbose`, `--quiet`.
   - Print a clear summary (found, skipped, downloaded, failed) and appropriate exit codes.

@@ -33,8 +33,15 @@ func Run(ctx context.Context, args []string, opts Options, stdout, stderr io.Wri
 	fs := flag.NewFlagSet("nasa-wallpapers", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	stateFileFlag := fs.String("state-file", "", "path to global Sync Ledger JSON file")
+	variantFlag := fs.String("variant", "image-only", "desktop Variant to Sync: image-only, month-only, month-calendar, or all")
+	dryRunFlag := fs.Bool("dry-run", false, "show planned downloads without writing files or the Sync Ledger")
+	verboseFlag := fs.Bool("verbose", false, "show details for each Variant")
+	quietFlag := fs.Bool("quiet", false, "suppress normal output")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if !validVariantFilter(*variantFlag) {
+		return fmt.Errorf("invalid --variant %q (must be image-only, month-only, month-calendar, or all)", *variantFlag)
 	}
 	if fs.NArg() > 1 {
 		return fmt.Errorf("expected at most one positional target directory, got %d", fs.NArg())
@@ -57,13 +64,11 @@ func Run(ctx context.Context, args []string, opts Options, stdout, stderr io.Wri
 		return err
 	}
 
-	if err := os.MkdirAll(targetDir, 0o755); err != nil {
-		return fmt.Errorf("create target directory: %w", err)
-	}
-
 	downloaded := 0
 	skipped := 0
 	found := 0
+	failed := 0
+	wouldDownload := 0
 	now := time.Now()
 	if opts.Now != nil {
 		now = opts.Now()
@@ -71,21 +76,40 @@ func Run(ctx context.Context, args []string, opts Options, stdout, stderr io.Wri
 	usedFilenames := make(map[string]bool)
 
 	for _, v := range variants {
-		if !isDesktopImageOnly(v.Variant) {
+		if !matchesVariantFilter(v.Variant, *variantFlag) {
 			continue
 		}
 		found++
 		if ledger.Has(v.URL) {
 			skipped++
+			if *verboseFlag && !*quietFlag {
+				fmt.Fprintf(stdout, "skipped=%s reason=recorded\n", ledger.Entries[v.URL].LocalFile)
+			}
 			continue
 		}
 
 		filename := buildFilename(v, now)
-		filename = uniqueFilename(targetDir, filename, usedFilenames)
+		filename, err = uniqueFilename(targetDir, filename, usedFilenames)
+		if err != nil {
+			return err
+		}
 		usedFilenames[filename] = true
+		if *dryRunFlag {
+			wouldDownload++
+			if !*quietFlag {
+				fmt.Fprintf(stdout, "would_download=%s\n", filename)
+			}
+			if *verboseFlag && !*quietFlag {
+				fmt.Fprintf(stdout, "  url=%s variant=%s\n", v.URL, v.Variant)
+			}
+			continue
+		}
+
 		destPath := filepath.Join(targetDir, filename)
 		if err := downloadFile(ctx, opts.HTTPClient, v.URL, destPath); err != nil {
-			return err
+			failed++
+			fmt.Fprintf(stderr, "failed=%s error=%v\n", filename, err)
+			continue
 		}
 
 		ledger.Record(v, filename, now)
@@ -93,23 +117,67 @@ func Run(ctx context.Context, args []string, opts Options, stdout, stderr io.Wri
 			return err
 		}
 		downloaded++
+		if *verboseFlag && !*quietFlag {
+			fmt.Fprintf(stdout, "downloaded=%s\n", filename)
+		}
 	}
 
-	fmt.Fprintf(stdout, "found=%d skipped=%d downloaded=%d\n", found, skipped, downloaded)
+	if !*quietFlag {
+		if *dryRunFlag {
+			fmt.Fprintf(stdout, "found=%d skipped=%d downloaded=%d failed=%d would_download=%d\n", found, skipped, downloaded, failed, wouldDownload)
+		} else {
+			fmt.Fprintf(stdout, "found=%d skipped=%d downloaded=%d failed=%d\n", found, skipped, downloaded, failed)
+		}
+	}
+	if failed > 0 {
+		return fmt.Errorf("%d Variant download(s) failed", failed)
+	}
 	return nil
 }
 
-func uniqueFilename(targetDir, filename string, used map[string]bool) string {
+func uniqueFilename(targetDir, filename string, used map[string]bool) (string, error) {
 	ext := filepath.Ext(filename)
 	base := strings.TrimSuffix(filename, ext)
 	candidate := filename
 	for n := 2; ; n++ {
 		if !used[candidate] {
-			if _, err := os.Stat(filepath.Join(targetDir, candidate)); errors.Is(err, os.ErrNotExist) {
-				return candidate
+			_, err := os.Stat(filepath.Join(targetDir, candidate))
+			if errors.Is(err, os.ErrNotExist) {
+				return candidate, nil
+			}
+			if err != nil {
+				return "", fmt.Errorf("check filename %s: %w", candidate, err)
 			}
 		}
 		candidate = fmt.Sprintf("%s-%d%s", base, n, ext)
+	}
+}
+
+func validVariantFilter(filter string) bool {
+	switch filter {
+	case "image-only", "month-only", "month-calendar", "all":
+		return true
+	default:
+		return false
+	}
+}
+
+func matchesVariantFilter(variant, filter string) bool {
+	lower := strings.ToLower(variant)
+	if !strings.Contains(lower, "desktop") || strings.Contains(lower, "mobile") {
+		return false
+	}
+	switch filter {
+	case "image-only":
+		return strings.Contains(lower, "image only")
+	case "month-only":
+		return strings.Contains(lower, "month only")
+	case "month-calendar":
+		return strings.Contains(lower, "month") && strings.Contains(lower, "calendar")
+	case "all":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -149,13 +217,6 @@ func expandHome(path, homeDir string) string {
 		return filepath.Join(homeDir, path[2:])
 	}
 	return path
-}
-
-func isDesktopImageOnly(variant string) bool {
-	lower := strings.ToLower(variant)
-	return !strings.Contains(lower, "mobile") &&
-		strings.Contains(lower, "desktop") &&
-		strings.Contains(lower, "image only")
 }
 
 func httpGet(ctx context.Context, client *http.Client, rawURL string) (*http.Response, error) {

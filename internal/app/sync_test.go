@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -367,6 +368,207 @@ func TestSync_CollisionSuffixesAndMissingPublishDate(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(targetDir, "2032-02-a-b-desktop-image-only-3.png")); err != nil {
 		t.Fatalf("expected second collision suffix: %v", err)
 	}
+}
+
+func TestSync_VariantFilterAndSwitchToAll(t *testing.T) {
+	requests := make(map[string]int)
+	srv := newVariantSelectionServer(t, requests, nil)
+	defer srv.Close()
+
+	targetDir := filepath.Join(t.TempDir(), "wallpapers")
+	stateFile := filepath.Join(t.TempDir(), "ledger.json")
+	opts := app.Options{PageURL: srv.URL + "/wallpapers/", HTTPClient: srv.Client()}
+	var stdout, stderr bytes.Buffer
+
+	if err := app.Run(context.Background(), []string{"--state-file", stateFile, targetDir}, opts, &stdout, &stderr); err != nil {
+		t.Fatalf("image-only Sync failed: %v", err)
+	}
+	if requests["/image.png"] != 1 || requests["/month.png"] != 0 || requests["/calendar.png"] != 0 || requests["/mobile.png"] != 0 {
+		t.Fatalf("default filter requested unexpected Variants: %v", requests)
+	}
+	if !strings.Contains(stdout.String(), "found=1 skipped=0 downloaded=1 failed=0") {
+		t.Fatalf("unexpected default summary: %s", stdout.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if err := app.Run(context.Background(), []string{"--variant=all", "--state-file", stateFile, targetDir}, opts, &stdout, &stderr); err != nil {
+		t.Fatalf("all-variants Sync failed: %v", err)
+	}
+	if requests["/image.png"] != 1 || requests["/month.png"] != 1 || requests["/calendar.png"] != 1 || requests["/mobile.png"] != 0 {
+		t.Fatalf("all filter did not download only new desktop Variants: %v", requests)
+	}
+	if !strings.Contains(stdout.String(), "found=3 skipped=1 downloaded=2 failed=0") {
+		t.Fatalf("unexpected all-variants summary: %s", stdout.String())
+	}
+	entries, err := os.ReadDir(targetDir)
+	if err != nil {
+		t.Fatalf("ReadDir targetDir: %v", err)
+	}
+	if len(entries) != 3 {
+		t.Fatalf("expected 3 desktop files, got %v", entries)
+	}
+}
+
+func TestSync_DryRunShowsPlanWithoutMutatingTargetOrLedger(t *testing.T) {
+	requests := make(map[string]int)
+	srv := newVariantSelectionServer(t, requests, nil)
+	defer srv.Close()
+
+	tempDir := t.TempDir()
+	targetDir := filepath.Join(tempDir, "wallpapers")
+	stateFile := filepath.Join(tempDir, "state", "ledger.json")
+	var stdout, stderr bytes.Buffer
+	err := app.Run(context.Background(), []string{"--variant=all", "--dry-run", "--state-file", stateFile, targetDir}, app.Options{
+		PageURL:    srv.URL + "/wallpapers/",
+		HTTPClient: srv.Client(),
+	}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("dry-run failed: %v\nstderr: %s", err, stderr.String())
+	}
+
+	for _, path := range []string{targetDir, stateFile} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("dry-run should leave %s absent, stat error=%v", path, err)
+		}
+	}
+	if requests["/image.png"] != 0 || requests["/month.png"] != 0 || requests["/calendar.png"] != 0 || requests["/mobile.png"] != 0 {
+		t.Fatalf("dry-run made download requests: %v", requests)
+	}
+	for _, filename := range []string{
+		"2026-12-one-artwork-desktop-image-only.png",
+		"2026-12-one-artwork-desktop-month-only.png",
+		"2026-12-one-artwork-desktop-month-calendar.png",
+	} {
+		if !strings.Contains(stdout.String(), "would_download="+filename) {
+			t.Errorf("dry-run output missing planned filename %s: %s", filename, stdout.String())
+		}
+	}
+	if !strings.Contains(stdout.String(), "found=3 skipped=0 downloaded=0 failed=0 would_download=3") {
+		t.Fatalf("unexpected dry-run summary: %s", stdout.String())
+	}
+}
+
+func TestSync_VerboseQuietAndInvalidVariant(t *testing.T) {
+	t.Run("verbose", func(t *testing.T) {
+		requests := make(map[string]int)
+		srv := newVariantSelectionServer(t, requests, nil)
+		defer srv.Close()
+
+		var stdout, stderr bytes.Buffer
+		err := app.Run(context.Background(), []string{"--verbose", "--state-file", filepath.Join(t.TempDir(), "ledger.json"), filepath.Join(t.TempDir(), "wallpapers")}, app.Options{
+			PageURL:    srv.URL + "/wallpapers/",
+			HTTPClient: srv.Client(),
+		}, &stdout, &stderr)
+		if err != nil {
+			t.Fatalf("verbose Sync failed: %v", err)
+		}
+		if !strings.Contains(stdout.String(), "downloaded=2026-12-one-artwork-desktop-image-only.png") ||
+			!strings.Contains(stdout.String(), "found=1 skipped=0 downloaded=1 failed=0") {
+			t.Fatalf("verbose output missing detail or summary: %s", stdout.String())
+		}
+	})
+
+	t.Run("quiet", func(t *testing.T) {
+		requests := make(map[string]int)
+		srv := newVariantSelectionServer(t, requests, nil)
+		defer srv.Close()
+
+		var stdout, stderr bytes.Buffer
+		err := app.Run(context.Background(), []string{"--quiet", "--state-file", filepath.Join(t.TempDir(), "ledger.json"), filepath.Join(t.TempDir(), "wallpapers")}, app.Options{
+			PageURL:    srv.URL + "/wallpapers/",
+			HTTPClient: srv.Client(),
+		}, &stdout, &stderr)
+		if err != nil {
+			t.Fatalf("quiet Sync failed: %v", err)
+		}
+		if stdout.Len() != 0 {
+			t.Fatalf("quiet Sync wrote to stdout: %s", stdout.String())
+		}
+		if requests["/image.png"] != 1 {
+			t.Fatalf("quiet Sync should still download: %v", requests)
+		}
+	})
+
+	t.Run("invalid variant", func(t *testing.T) {
+		requests := make(map[string]int)
+		srv := newVariantSelectionServer(t, requests, nil)
+		defer srv.Close()
+
+		var stdout, stderr bytes.Buffer
+		err := app.Run(context.Background(), []string{"--variant=bad-value"}, app.Options{
+			PageURL:    srv.URL + "/wallpapers/",
+			HTTPClient: srv.Client(),
+		}, &stdout, &stderr)
+		if err == nil || !strings.Contains(err.Error(), "invalid --variant") {
+			t.Fatalf("expected a clean invalid-variant error, got %v", err)
+		}
+		if requests["/image.png"] != 0 {
+			t.Fatalf("invalid value should fail before downloads: %v", requests)
+		}
+	})
+}
+
+func TestSync_ReportsFailuresAndContinues(t *testing.T) {
+	requests := make(map[string]int)
+	srv := newVariantSelectionServer(t, requests, map[string]bool{"/month.png": true})
+	defer srv.Close()
+
+	targetDir := filepath.Join(t.TempDir(), "wallpapers")
+	var stdout, stderr bytes.Buffer
+	err := app.Run(context.Background(), []string{"--variant=all", "--state-file", filepath.Join(t.TempDir(), "ledger.json"), targetDir}, app.Options{
+		PageURL:    srv.URL + "/wallpapers/",
+		HTTPClient: srv.Client(),
+	}, &stdout, &stderr)
+	if err == nil {
+		t.Fatal("expected a non-zero result when a download fails")
+	}
+	if requests["/image.png"] != 1 || requests["/month.png"] != 1 || requests["/calendar.png"] != 1 || requests["/mobile.png"] != 0 {
+		t.Fatalf("Sync did not continue after a failed download: %v", requests)
+	}
+	if !strings.Contains(stdout.String(), "found=3 skipped=0 downloaded=2 failed=1") {
+		t.Fatalf("unexpected failure summary: %s", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "failed=2026-12-one-artwork-desktop-month-only.png") {
+		t.Fatalf("failure detail missing from stderr: %s", stderr.String())
+	}
+}
+
+func newVariantSelectionServer(t *testing.T, requests map[string]int, failures map[string]bool) *httptest.Server {
+	t.Helper()
+	var mux http.ServeMux
+	var srv *httptest.Server
+	srv = httptest.NewServer(&mux)
+	mux.HandleFunc("/wallpapers/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		var page strings.Builder
+		fmt.Fprint(&page, `<html><body><h2>December Wallpapers</h2><h2>One Artwork: Desktop and Mobile Wallpapers</h2><div class="hds-file-list">`)
+		for _, variant := range []struct {
+			label string
+			path  string
+		}{
+			{label: "Desktop – Image Only", path: "/image.png"},
+			{label: "Desktop – Month Only", path: "/month.png"},
+			{label: "Desktop – Month + Calendar", path: "/calendar.png"},
+			{label: "Mobile – Image Only", path: "/mobile.png"},
+		} {
+			fmt.Fprintf(&page, `<div class="hds-list-row hds-file-list-row"><div class="hds-list-name hds-file-list-name"><h2>%s</h2></div><div class="hds-file-list-date"><p>Dec 4, 2026</p></div><div class="hds-file-list-download"><a href="%s%s">Download</a></div></div>`, variant.label, srv.URL, variant.path)
+		}
+		fmt.Fprint(&page, `</div></body></html>`)
+		_, _ = w.Write([]byte(page.String()))
+	})
+	for _, path := range []string{"/image.png", "/month.png", "/calendar.png", "/mobile.png"} {
+		path := path
+		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			requests[path]++
+			if failures[path] {
+				http.Error(w, "download failed", http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write([]byte("\x89PNG\r\n\x1a\nvariant-test-payload"))
+		})
+	}
+	return srv
 }
 
 func newTestWallpapersServer(t *testing.T, pngPayload []byte, downloadCount *int) *httptest.Server {
