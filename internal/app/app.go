@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ type Options struct {
 	PageURL    string
 	HTTPClient *http.Client
 	HomeDir    string
+	Now        func() time.Time
 }
 
 // Run executes a single-shot wallpaper Sync using CLI args and external options.
@@ -62,6 +64,11 @@ func Run(ctx context.Context, args []string, opts Options, stdout, stderr io.Wri
 	downloaded := 0
 	skipped := 0
 	found := 0
+	now := time.Now()
+	if opts.Now != nil {
+		now = opts.Now()
+	}
+	usedFilenames := make(map[string]bool)
 
 	for _, v := range variants {
 		if !isDesktopImageOnly(v.Variant) {
@@ -73,13 +80,15 @@ func Run(ctx context.Context, args []string, opts Options, stdout, stderr io.Wri
 			continue
 		}
 
-		filename := buildFilename(v, time.Now())
+		filename := buildFilename(v, now)
+		filename = uniqueFilename(targetDir, filename, usedFilenames)
+		usedFilenames[filename] = true
 		destPath := filepath.Join(targetDir, filename)
 		if err := downloadFile(ctx, opts.HTTPClient, v.URL, destPath); err != nil {
 			return err
 		}
 
-		ledger.Record(v, filename, time.Now())
+		ledger.Record(v, filename, now)
 		if err := saveLedger(stateFile, ledger); err != nil {
 			return err
 		}
@@ -88,6 +97,20 @@ func Run(ctx context.Context, args []string, opts Options, stdout, stderr io.Wri
 
 	fmt.Fprintf(stdout, "found=%d skipped=%d downloaded=%d\n", found, skipped, downloaded)
 	return nil
+}
+
+func uniqueFilename(targetDir, filename string, used map[string]bool) string {
+	ext := filepath.Ext(filename)
+	base := strings.TrimSuffix(filename, ext)
+	candidate := filename
+	for n := 2; ; n++ {
+		if !used[candidate] {
+			if _, err := os.Stat(filepath.Join(targetDir, candidate)); errors.Is(err, os.ErrNotExist) {
+				return candidate
+			}
+		}
+		candidate = fmt.Sprintf("%s-%d%s", base, n, ext)
+	}
 }
 
 func normalizeOptions(opts Options) (Options, error) {

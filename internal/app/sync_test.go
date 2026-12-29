@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"nasa-wallpapers/internal/app"
 )
@@ -117,6 +118,9 @@ func TestSync_DownloadsDesktopImageOnlyAndRecordsLedger(t *testing.T) {
 	mux.HandleFunc("/wp-content/uploads/2026/03/a-glowing-launch-desktop-image-only.png", func(w http.ResponseWriter, r *http.Request) {
 		w.Write(pngPayload)
 	})
+	mux.HandleFunc("/wp-content/uploads/2026/03/a-new-horizon-desktop-image-only.png", func(w http.ResponseWriter, r *http.Request) {
+		w.Write(pngPayload)
+	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unexpected variant requested: "+r.URL.Path, http.StatusNotFound)
 	})
@@ -137,10 +141,10 @@ func TestSync_DownloadsDesktopImageOnlyAndRecordsLedger(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadDir targetDir: %v", err)
 	}
-	if len(entries) != 1 || entries[0].Name() != "2026-12-a-glowing-launch-desktop-image-only.png" {
+	if len(entries) != 2 {
 		t.Fatalf("unexpected files in targetDir: %v", entries)
 	}
-	gotBytes, err := os.ReadFile(filepath.Join(targetDir, entries[0].Name()))
+	gotBytes, err := os.ReadFile(filepath.Join(targetDir, "2026-12-a-glowing-launch-desktop-image-only.png"))
 	if err != nil {
 		t.Fatalf("ReadFile downloaded png: %v", err)
 	}
@@ -266,6 +270,102 @@ func TestSync_SkipsRecordedVariantsEvenWhenDeletedFromDisk(t *testing.T) {
 	}
 	if _, err := os.Stat(downloadedPath); !os.IsNotExist(err) {
 		t.Fatalf("deleted file should stay deleted, stat err=%v", err)
+	}
+}
+
+func TestSync_CombinedLayoutRolloverAndUnicodeURL(t *testing.T) {
+	pngPayload := []byte("\x89PNG\r\n\x1a\ncombined-layout-payload")
+	var srv *httptest.Server
+	var mux http.ServeMux
+	srv = httptest.NewServer(&mux)
+	defer srv.Close()
+
+	mux.HandleFunc("/wallpapers/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprintf(w, `<!doctype html><html><body>
+<h2>January Wallpapers</h2>
+<div class="hds-file-list">
+  <div class="hds-list-row hds-file-list-row">
+    <div class="hds-list-name hds-file-list-name"><h2>A New – Desktop – Image Only</h2></div>
+    <div class="hds-file-list-date"><p>Dec 4, 2026</p></div>
+    <div class="hds-file-list-download"><a href="%[1]s/wp-content/uploads/2026/03/a-new-–-desktop-–-image-only.png">Download</a></div>
+  </div>
+</div>
+</body></html>`, srv.URL)
+	})
+	mux.HandleFunc("/wp-content/uploads/2026/03/", func(w http.ResponseWriter, r *http.Request) {
+		w.Write(pngPayload)
+	})
+
+	targetDir := filepath.Join(t.TempDir(), "wallpapers")
+	stateFile := filepath.Join(t.TempDir(), "ledger.json")
+	var stdout, stderr bytes.Buffer
+	err := app.Run(context.Background(), []string{"--state-file", stateFile, targetDir}, app.Options{
+		PageURL:    srv.URL + "/wallpapers/",
+		HTTPClient: srv.Client(),
+		Now:        func() time.Time { return time.Date(2035, time.June, 1, 0, 0, 0, 0, time.UTC) },
+	}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("app.Run failed: %v\nstderr: %s", err, stderr.String())
+	}
+
+	want := filepath.Join(targetDir, "2027-01-a-new-desktop-image-only.png")
+	if got, err := os.ReadFile(want); err != nil || !bytes.Equal(got, pngPayload) {
+		t.Fatalf("expected rollover filename %s with payload, got err=%v bytes=%q", want, err, got)
+	}
+}
+
+func TestSync_CollisionSuffixesAndMissingPublishDate(t *testing.T) {
+	pngPayload := []byte("\x89PNG\r\n\x1a\ncollision-payload")
+	var srv *httptest.Server
+	var mux http.ServeMux
+	srv = httptest.NewServer(&mux)
+	defer srv.Close()
+
+	mux.HandleFunc("/wallpapers/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, `<!doctype html><html><body>
+<h2>February Wallpapers</h2>
+<div class="hds-file-list">
+  <div class="hds-list-row hds-file-list-row">
+    <div class="hds-list-name hds-file-list-name"><h2>A/B &#8211; Desktop &#8211; Image Only</h2></div>
+    <div class="hds-file-list-download"><a href="`+srv.URL+`/first.png">Download</a></div>
+  </div>
+  <div class="hds-list-row hds-file-list-row">
+    <div class="hds-list-name hds-file-list-name"><h2>A B &#8211; Desktop &#8211; Image Only</h2></div>
+    <div class="hds-file-list-download"><a href="`+srv.URL+`/second.png">Download</a></div>
+  </div>
+</div>
+</body></html>`)
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Write(pngPayload)
+	})
+
+	targetDir := filepath.Join(t.TempDir(), "wallpapers")
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	baseName := "2032-02-a-b-desktop-image-only.png"
+	if err := os.WriteFile(filepath.Join(targetDir, baseName), []byte("existing"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	err := app.Run(context.Background(), []string{"--state-file", filepath.Join(t.TempDir(), "ledger.json"), targetDir}, app.Options{
+		PageURL:    srv.URL + "/wallpapers/",
+		HTTPClient: srv.Client(),
+		Now:        func() time.Time { return time.Date(2032, time.March, 1, 0, 0, 0, 0, time.UTC) },
+	}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("app.Run failed: %v\nstderr: %s", err, stderr.String())
+	}
+
+	if _, err := os.Stat(filepath.Join(targetDir, "2032-02-a-b-desktop-image-only-2.png")); err != nil {
+		t.Fatalf("expected first available collision suffix: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(targetDir, "2032-02-a-b-desktop-image-only-3.png")); err != nil {
+		t.Fatalf("expected second collision suffix: %v", err)
 	}
 }
 
