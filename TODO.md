@@ -40,7 +40,7 @@ Implementation plan derived from [GLOSSARY.md](./GLOSSARY.md) and the decisions 
   - Print a clear summary (found, skipped, downloaded, failed) and appropriate exit codes.
 
 - [x] Run automated checks: `go test ./...` and `go vet ./...`.
-- [ ] Run a `--dry-run` and a live verification against NASA's page (with user approval for network access if needed) (#12).
+- [x] Run a `--dry-run` and a live verification against NASA's page (#12; verified 2026-12-29).
 
 ## Phase 2: Future Enhancements (Deferred)
 
