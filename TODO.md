@@ -10,9 +10,9 @@ Implementation plan derived from [GLOSSARY.md](./GLOSSARY.md) and the decisions 
 
 - [x] **Implement NASA HTML parser (`internal/app`)**
   - Parse `https://www.nasa.gov/international-space-station/desktop-and-mobile-wallpapers/` using `golang.org/x/net/html`.
-  - Extract **Month Drops**, **Wallpapers**, and desktop **Variants** (`Desktop – Image Only`, `Desktop – Month Only`, `Desktop – Month + Calendar`) across both `Mar–Dec` (separate wallpaper heading + variant rows) and `Jan–Feb` (combined `Title – Desktop – Variant` row headings) HTML layouts.
+  - Extract **Month Drops**, **Wallpapers**, and desktop/mobile **Variants** across both `Mar–Dec` (separate wallpaper heading + variant rows) and `Jan–Feb` (combined `Title – Device – Variant` row headings) HTML layouts.
   - Capture full metadata per **Variant**: `month_drop`, `wallpaper`, `variant`, `publish_date`, `size_label`, `alt_text`, and download `url`.
-- [ ] Add an offline HTML fixture regression test covering all 12 months, variant filtering, en-dash URLs, and layout differences.
+- [x] Add an offline HTML fixture regression test covering all 12 months, variant filtering, en-dash URLs, and layout differences.
 
 - [x] **Implement filename normalization & year inference**
   - Normalize filenames to ASCII `YYYY-MM-<wallpaper>-<variant>.png`.

@@ -130,8 +130,15 @@ func parseCombinedVariant(text string) (string, string, bool) {
 		parts := strings.Split(text, separator)
 		if len(parts) >= 3 {
 			title := cleanText(parts[0])
-			if strings.EqualFold(cleanText(parts[1]), "desktop") {
-				variant := "Desktop – " + cleanText(strings.Join(parts[2:], " – "))
+			device := ""
+			switch strings.ToLower(cleanText(parts[1])) {
+			case "desktop":
+				device = "Desktop"
+			case "mobile":
+				device = "Mobile"
+			}
+			if device != "" {
+				variant := device + " – " + cleanText(strings.Join(parts[2:], " – "))
 				if title != "" {
 					return title, variant, true
 				}
