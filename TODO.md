@@ -24,7 +24,7 @@ Implementation plan derived from [GLOSSARY.md](./GLOSSARY.md) and the decisions 
   - Resolve default path `$XDG_STATE_HOME/nasa-wallpapers/ledger.json` (fallback `~/.local/state/nasa-wallpapers/ledger.json`), overridable via `--state-file`.
   - Load/save JSON atomically (temp file + rename), creating parent directories as needed.
   - Deduplicate by `url` in v1 while persisting full metadata (`month_drop`, `wallpaper`, `variant`, `publish_date`, `size_label`, `alt_text`, `url`, `local_file`, `synced_at`).
-- [ ] Add focused Sync Ledger unit tests for URL deduplication and empty/missing ledger initialization (#11).
+- [x] Add focused Sync Ledger unit tests for URL deduplication and empty/missing ledger initialization (#11; completed in PR #13).
 
 - [x] **Implement concurrent downloader & sync engine (`internal/app`)**
   - Filter eligible **Variants** via `--variant` (`image-only`, `month-only`, `month-calendar`, `all`) and skip any **Variant** already in the **Sync Ledger**.
