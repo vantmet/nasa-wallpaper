@@ -2,7 +2,7 @@
 
 A single-shot Go CLI tool that syncs desktop wallpapers published on [NASA's ISS Desktop and Mobile Wallpapers page](https://www.nasa.gov/international-space-station/desktop-and-mobile-wallpapers/) into a local folder without redownloading previously fetched images.
 
-> **Status:** The CLI supports Variant selection, dry-run previews, and output controls. Remaining v1 work is tracked in [TODO.md](./TODO.md) (Phase 1).
+> **Status:** The CLI supports Variant selection, dry-run previews, output controls, and concurrent downloads. Remaining v1 work is tracked in [TODO.md](./TODO.md) (Phase 1).
 
 ## Features
 
@@ -10,7 +10,7 @@ A single-shot Go CLI tool that syncs desktop wallpapers published on [NASA's ISS
 - **Desktop Image-Only by default**: Syncs `Desktop – Image Only` **Variants** by default so images stay usable year-round without outdated calendar overlays, with an option to include `Month Only`, `Month + Calendar`, or all desktop variants.
 - **Normalized filenames**: Saves files as `YYYY-MM-<wallpaper>-<variant>.png` (ASCII-normalized, chronologically sortable, collision-safe).
 - **Authoritative external Sync Ledger**: Tracks synced **Variants** in `$XDG_STATE_HOME/nasa-wallpapers/ledger.json` (defaulting to `~/.local/state/nasa-wallpapers/ledger.json`), keeping the wallpaper folder free of non-image files and respecting manually deleted wallpapers.
-- **Resilient downloads**: Uses atomic temp-file writes and continues after individual download failures, so failed Variants can be retried on the next run.
+- **Resilient concurrent downloads**: Uses up to 4 workers and atomic temp-file writes, persists successful Variants when others fail, and retries failed Variants on the next run.
 
 ## Usage
 
