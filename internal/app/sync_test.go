@@ -318,6 +318,87 @@ func TestSync_CombinedLayoutRolloverAndUnicodeURL(t *testing.T) {
 	}
 }
 
+func TestSync_FullYearFixtureThroughHTTPAndTargetDirectory(t *testing.T) {
+	fixture, err := os.ReadFile("testdata/wallpapers_12_months.html")
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+
+	var mux http.ServeMux
+	var srv *httptest.Server
+	srv = httptest.NewServer(&mux)
+	defer srv.Close()
+
+	var downloads atomic.Int64
+	mux.HandleFunc("/wallpapers/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(strings.ReplaceAll(string(fixture), "{{BASE_URL}}", srv.URL)))
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		downloads.Add(1)
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("\x89PNG\r\n\x1a\nfull-year-fixture-payload"))
+	})
+
+	tempDir := t.TempDir()
+	targetDir := filepath.Join(tempDir, "wallpapers")
+	stateFile := filepath.Join(tempDir, "state", "ledger.json")
+	var stdout, stderr bytes.Buffer
+	err = app.Run(context.Background(), []string{"--state-file", stateFile, targetDir}, app.Options{
+		PageURL:    srv.URL + "/wallpapers/",
+		HTTPClient: srv.Client(),
+	}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("app.Run failed: %v\nstderr: %s", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "found=14 skipped=0 downloaded=14 failed=0") {
+		t.Fatalf("unexpected full-year summary: %s", stdout.String())
+	}
+	if got := downloads.Load(); got != 14 {
+		t.Fatalf("downloaded %d files, want 14 desktop Image-Only Variants", got)
+	}
+
+	files, err := os.ReadDir(targetDir)
+	if err != nil {
+		t.Fatalf("read target directory: %v", err)
+	}
+	if len(files) != 14 {
+		t.Fatalf("target directory contains %d files, want 14", len(files))
+	}
+
+	ledgerRaw, err := os.ReadFile(stateFile)
+	if err != nil {
+		t.Fatalf("read Sync Ledger: %v", err)
+	}
+	var ledger struct {
+		Entries map[string]struct {
+			MonthDrop string `json:"month_drop"`
+			URL       string `json:"url"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(ledgerRaw, &ledger); err != nil {
+		t.Fatalf("unmarshal Sync Ledger: %v", err)
+	}
+	months := make(map[string]bool)
+	foundRawEndash := false
+	for key, entry := range ledger.Entries {
+		if key != entry.URL {
+			t.Errorf("Sync Ledger key %q does not match stored URL %q", key, entry.URL)
+		}
+		months[entry.MonthDrop] = true
+		foundRawEndash = foundRawEndash || strings.Contains(key, "–")
+	}
+	if len(ledger.Entries) != 14 {
+		t.Errorf("Sync Ledger contains %d entries, want 14", len(ledger.Entries))
+	}
+	if len(months) != 12 {
+		t.Errorf("Sync Ledger contains entries for %d Month Drops, want 12: %v", len(months), months)
+	}
+	if !foundRawEndash {
+		t.Error("Sync Ledger did not preserve a raw en-dash URL from the fixture")
+	}
+}
+
 func TestSync_CollisionSuffixesAndMissingPublishDate(t *testing.T) {
 	pngPayload := []byte("\x89PNG\r\n\x1a\ncollision-payload")
 	var srv *httptest.Server
