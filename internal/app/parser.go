@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -27,7 +28,14 @@ func fetchVariants(ctx context.Context, client *http.Client, pageURL string) ([]
 		return nil, err
 	}
 	defer resp.Body.Close()
-	return parseVariants(resp.Body)
+	variants, err := parseVariants(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	for i := range variants {
+		variants[i].URL = canonicalURL(pageURL, variants[i].URL)
+	}
+	return variants, nil
 }
 
 func parseVariants(r io.Reader) ([]ScrapedVariant, error) {
@@ -101,10 +109,36 @@ func parseRow(row *html.Node, monthDrop, wallpaper string) (ScrapedVariant, bool
 	}
 	walk(row)
 
+	if v.Wallpaper == "" && v.Variant != "" {
+		if title, variant, ok := parseCombinedVariant(v.Variant); ok {
+			v.Wallpaper = title
+			v.Variant = variant
+		}
+	}
+
 	if v.MonthDrop == "" || v.Wallpaper == "" || v.URL == "" || v.Variant == "" {
 		return ScrapedVariant{}, false
 	}
 	return v, true
+}
+
+func parseCombinedVariant(text string) (string, string, bool) {
+	text = cleanText(text)
+	text = cleanText(strings.NewReplacer("–", " – ", "—", " — ").Replace(text))
+	dashes := []string{" – ", " — ", " - "}
+	for _, separator := range dashes {
+		parts := strings.Split(text, separator)
+		if len(parts) >= 3 {
+			title := cleanText(parts[0])
+			if strings.EqualFold(cleanText(parts[1]), "desktop") {
+				variant := "Desktop – " + cleanText(strings.Join(parts[2:], " – "))
+				if title != "" {
+					return title, variant, true
+				}
+			}
+		}
+	}
+	return "", "", false
 }
 
 func parseMonthHeading(text string) (string, bool) {
@@ -130,6 +164,29 @@ func parseWallpaperHeading(text string) (string, bool) {
 		return "", false
 	}
 	return title, true
+}
+
+func canonicalURL(pageURL, rawURL string) string {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return ""
+	}
+	base, err := url.Parse(pageURL)
+	if err != nil {
+		return rawURL
+	}
+	ref, err := url.Parse(rawURL)
+	if err != nil {
+		return rawURL
+	}
+	resolved := base.ResolveReference(ref)
+	resolved.Fragment = ""
+	// Preserve Unicode characters in the ledger key. net/http will encode
+	// them appropriately for the actual HTTP request.
+	if resolved.RawQuery != "" {
+		return resolved.Scheme + "://" + resolved.Host + resolved.Path + "?" + resolved.RawQuery
+	}
+	return resolved.Scheme + "://" + resolved.Host + resolved.Path
 }
 
 func cleanText(s string) string {

@@ -30,8 +30,18 @@ func buildFilename(v ScrapedVariant, now time.Time) string {
 	year := now.Year()
 	if t, err := time.Parse("Jan 2, 2006", v.PublishDate); err == nil {
 		year = t.Year()
+		if t.Month() == time.December {
+			if mm, ok := monthNumber(v.MonthDrop); ok && mm == int(time.January) {
+				year++
+			}
+		}
 	} else if t, err := time.Parse("January 2, 2006", v.PublishDate); err == nil {
 		year = t.Year()
+		if t.Month() == time.December {
+			if mm, ok := monthNumber(v.MonthDrop); ok && mm == int(time.January) {
+				year++
+			}
+		}
 	}
 	mm, ok := monthNumber(v.MonthDrop)
 	if !ok {
