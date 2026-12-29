@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -511,7 +513,7 @@ func TestSync_VerboseQuietAndInvalidVariant(t *testing.T) {
 
 func TestSync_ReportsFailuresAndContinues(t *testing.T) {
 	requests := make(map[string]int)
-	srv := newVariantSelectionServer(t, requests, map[string]bool{"/month.png": true})
+	srv := newVariantSelectionServer(t, requests, map[string]int{"/month.png": 1})
 	defer srv.Close()
 
 	targetDir := filepath.Join(t.TempDir(), "wallpapers")
@@ -534,11 +536,85 @@ func TestSync_ReportsFailuresAndContinues(t *testing.T) {
 	}
 }
 
-func newVariantSelectionServer(t *testing.T, requests map[string]int, failures map[string]bool) *httptest.Server {
+func TestSync_ConcurrentDownloadsPersistSuccessesAndRetryFailures(t *testing.T) {
+	const variantCount = 8
+	requests := make(map[string]int)
+	var active, maxActive int64
+	srv := newConcurrentVariantServer(t, variantCount, requests, &active, &maxActive)
+	defer srv.Close()
+
+	targetDir := filepath.Join(t.TempDir(), "wallpapers")
+	stateFile := filepath.Join(t.TempDir(), "ledger.json")
+	opts := app.Options{PageURL: srv.URL + "/wallpapers/", HTTPClient: srv.Client()}
+	args := []string{"--state-file", stateFile, targetDir}
+	var stdout, stderr bytes.Buffer
+
+	err := app.Run(context.Background(), args, opts, &stdout, &stderr)
+	if err == nil {
+		t.Fatal("expected the first Sync to report the failed Variant")
+	}
+	if got := atomic.LoadInt64(&maxActive); got != 4 {
+		t.Fatalf("expected 4 concurrent download workers, observed %d", got)
+	}
+	if !strings.Contains(stdout.String(), "found=8 skipped=0 downloaded=7 failed=1") {
+		t.Fatalf("unexpected first-run summary: %s", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "failed=2026-12-artwork-3-desktop-image-only.png") {
+		t.Fatalf("failed Variant detail missing: %s", stderr.String())
+	}
+	assertLedgerEntryCount(t, stateFile, 7)
+	files, err := os.ReadDir(targetDir)
+	if err != nil {
+		t.Fatalf("ReadDir after first Sync: %v", err)
+	}
+	if len(files) != 7 {
+		t.Fatalf("expected 7 successfully downloaded files, got %d", len(files))
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if err := app.Run(context.Background(), args, opts, &stdout, &stderr); err != nil {
+		t.Fatalf("retry Sync failed: %v\nstderr: %s", err, stderr.String())
+	}
+	for i := 0; i < variantCount; i++ {
+		path := fmt.Sprintf("/item-%d.png", i)
+		want := 1
+		if i == 2 {
+			want = 2
+		}
+		if requests[path] != want {
+			t.Errorf("request count for %s = %d, want %d", path, requests[path], want)
+		}
+	}
+	if !strings.Contains(stdout.String(), "found=8 skipped=7 downloaded=1 failed=0") {
+		t.Fatalf("unexpected retry summary: %s", stdout.String())
+	}
+	assertLedgerEntryCount(t, stateFile, 8)
+}
+
+func assertLedgerEntryCount(t *testing.T, path string, want int) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile ledger: %v", err)
+	}
+	var ledger struct {
+		Entries map[string]json.RawMessage `json:"entries"`
+	}
+	if err := json.Unmarshal(data, &ledger); err != nil {
+		t.Fatalf("unmarshal Sync Ledger: %v", err)
+	}
+	if len(ledger.Entries) != want {
+		t.Fatalf("Sync Ledger contains %d entries, want %d", len(ledger.Entries), want)
+	}
+}
+
+func newVariantSelectionServer(t *testing.T, requests map[string]int, failures map[string]int) *httptest.Server {
 	t.Helper()
 	var mux http.ServeMux
 	var srv *httptest.Server
 	srv = httptest.NewServer(&mux)
+	var requestsMu sync.Mutex
 	mux.HandleFunc("/wallpapers/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		var page strings.Builder
@@ -560,12 +636,70 @@ func newVariantSelectionServer(t *testing.T, requests map[string]int, failures m
 	for _, path := range []string{"/image.png", "/month.png", "/calendar.png", "/mobile.png"} {
 		path := path
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			requestsMu.Lock()
 			requests[path]++
-			if failures[path] {
+			attempt := requests[path]
+			requestsMu.Unlock()
+			if attempt <= failures[path] {
 				http.Error(w, "download failed", http.StatusInternalServerError)
 				return
 			}
 			_, _ = w.Write([]byte("\x89PNG\r\n\x1a\nvariant-test-payload"))
+		})
+	}
+	return srv
+}
+
+func newConcurrentVariantServer(t *testing.T, variantCount int, requests map[string]int, active, maxActive *int64) *httptest.Server {
+	t.Helper()
+	var mux http.ServeMux
+	var srv *httptest.Server
+	srv = httptest.NewServer(&mux)
+	var requestsMu sync.Mutex
+	var started int64
+	var release sync.Once
+	firstFour := make(chan struct{})
+
+	mux.HandleFunc("/wallpapers/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		var page strings.Builder
+		fmt.Fprint(&page, `<html><body><h2>December Wallpapers</h2>`)
+		for i := 0; i < variantCount; i++ {
+			fmt.Fprintf(&page, `<h2>Artwork %d: Desktop and Mobile Wallpapers</h2><div class="hds-file-list-row"><div class="hds-file-list-name"><h2>Desktop – Image Only</h2></div><div class="hds-file-list-date"><p>Dec 4, 2026</p></div><div class="hds-file-list-download"><a href="%s/item-%d.png">Download</a></div></div>`, i+1, srv.URL, i)
+		}
+		fmt.Fprint(&page, `</body></html>`)
+		_, _ = w.Write([]byte(page.String()))
+	})
+	for i := 0; i < variantCount; i++ {
+		path := fmt.Sprintf("/item-%d.png", i)
+		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			current := atomic.AddInt64(active, 1)
+			defer atomic.AddInt64(active, -1)
+			for {
+				maximum := atomic.LoadInt64(maxActive)
+				if current <= maximum || atomic.CompareAndSwapInt64(maxActive, maximum, current) {
+					break
+				}
+			}
+
+			requestsMu.Lock()
+			requests[path]++
+			attempt := requests[path]
+			requestsMu.Unlock()
+			if atomic.AddInt64(&started, 1) >= 4 {
+				release.Do(func() { close(firstFour) })
+			}
+			select {
+			case <-firstFour:
+			case <-time.After(5 * time.Second):
+				http.Error(w, "timed out waiting for concurrent workers", http.StatusGatewayTimeout)
+				return
+			}
+			if path == "/item-2.png" && attempt == 1 {
+				http.Error(w, "temporary failure", http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write([]byte("\x89PNG\r\n\x1a\nconcurrent-test-payload"))
 		})
 	}
 	return srv

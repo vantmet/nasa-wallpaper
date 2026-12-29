@@ -10,10 +10,22 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
 const DefaultPageURL = "https://www.nasa.gov/international-space-station/desktop-and-mobile-wallpapers/"
+const downloadWorkerCount = 4
+
+type downloadTask struct {
+	variant  ScrapedVariant
+	filename string
+}
+
+type downloadResult struct {
+	task downloadTask
+	err  error
+}
 
 // Options configures external dependencies and environment overrides for Run.
 type Options struct {
@@ -74,6 +86,7 @@ func Run(ctx context.Context, args []string, opts Options, stdout, stderr io.Wri
 		now = opts.Now()
 	}
 	usedFilenames := make(map[string]bool)
+	pending := make([]downloadTask, 0)
 
 	for _, v := range variants {
 		if !matchesVariantFilter(v.Variant, *variantFlag) {
@@ -104,22 +117,11 @@ func Run(ctx context.Context, args []string, opts Options, stdout, stderr io.Wri
 			}
 			continue
 		}
+		pending = append(pending, downloadTask{variant: v, filename: filename})
+	}
 
-		destPath := filepath.Join(targetDir, filename)
-		if err := downloadFile(ctx, opts.HTTPClient, v.URL, destPath); err != nil {
-			failed++
-			fmt.Fprintf(stderr, "failed=%s error=%v\n", filename, err)
-			continue
-		}
-
-		ledger.Record(v, filename, now)
-		if err := saveLedger(stateFile, ledger); err != nil {
-			return err
-		}
-		downloaded++
-		if *verboseFlag && !*quietFlag {
-			fmt.Fprintf(stdout, "downloaded=%s\n", filename)
-		}
+	if !*dryRunFlag && len(pending) > 0 {
+		downloaded, failed, err = downloadPending(ctx, opts.HTTPClient, pending, targetDir, stateFile, &ledger, now, stdout, stderr, *verboseFlag, *quietFlag)
 	}
 
 	if !*quietFlag {
@@ -129,10 +131,61 @@ func Run(ctx context.Context, args []string, opts Options, stdout, stderr io.Wri
 			fmt.Fprintf(stdout, "found=%d skipped=%d downloaded=%d failed=%d\n", found, skipped, downloaded, failed)
 		}
 	}
+	if err != nil {
+		return err
+	}
 	if failed > 0 {
 		return fmt.Errorf("%d Variant download(s) failed", failed)
 	}
 	return nil
+}
+
+func downloadPending(ctx context.Context, client *http.Client, pending []downloadTask, targetDir, stateFile string, ledger *SyncLedger, syncedAt time.Time, stdout, stderr io.Writer, verbose, quiet bool) (downloaded, failed int, err error) {
+	workerCount := downloadWorkerCount
+	if len(pending) < workerCount {
+		workerCount = len(pending)
+	}
+	jobs := make(chan downloadTask)
+	results := make(chan downloadResult, len(pending))
+
+	var workers sync.WaitGroup
+	workers.Add(workerCount)
+	for i := 0; i < workerCount; i++ {
+		go func() {
+			defer workers.Done()
+			for task := range jobs {
+				destPath := filepath.Join(targetDir, task.filename)
+				results <- downloadResult{task: task, err: downloadFile(ctx, client, task.variant.URL, destPath)}
+			}
+		}()
+	}
+	go func() {
+		for _, task := range pending {
+			jobs <- task
+		}
+		close(jobs)
+		workers.Wait()
+		close(results)
+	}()
+
+	for result := range results {
+		if result.err != nil {
+			failed++
+			fmt.Fprintf(stderr, "failed=%s error=%v\n", result.task.filename, result.err)
+			continue
+		}
+		ledger.Record(result.task.variant, result.task.filename, syncedAt)
+		downloaded++
+		if verbose && !quiet {
+			fmt.Fprintf(stdout, "downloaded=%s\n", result.task.filename)
+		}
+	}
+	if downloaded > 0 {
+		if err := saveLedger(stateFile, *ledger); err != nil {
+			return downloaded, failed, err
+		}
+	}
+	return downloaded, failed, nil
 }
 
 func uniqueFilename(targetDir, filename string, used map[string]bool) (string, error) {
