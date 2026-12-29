@@ -90,7 +90,24 @@ func TestSync_DownloadsDesktopImageOnlyAndRecordsLedger(t *testing.T) {
         </div>
       </div>
       <div class="hds-list-cta hds-file-list-download">
-        <a href="%[1]s/wp-content/uploads/2026/03/a-glowing-launch-mobile-image-only.png" download>Download</a>
+        <a href="%[1]s/wp-content/uploads/2026/03/a-glowing-launch-mobile-image-only.png">Download</a>
+      </div>
+    </div>
+  </div>
+  <h2 class="wp-block-heading">January Wallpapers</h2>
+  <div class="hds-file-list">
+    <h2 class="heading-22">January Desktop and Mobile Wallpapers</h2>
+    <div class="hds-list-row hds-file-list-row">
+      <div class="hds-list-thumbnail hds-file-list-thumbnail"><img alt="Capsule parachute." /></div>
+      <div class="hds-list-details">
+        <div class="hds-list-name hds-file-list-name"><h2 class="heading-22">A New Horizon &#8211; Desktop &#8211; Image Only</h2></div>
+        <div class="hds-list-meta">
+          <div class="hds-file-list-date"><p>Mar 3, 2026</p></div>
+          <div class="hds-file-list-filetype"><p>PNG (2.12 MB)</p></div>
+        </div>
+      </div>
+      <div class="hds-file-list-download">
+        <a href="%[1]s/wp-content/uploads/2026/03/a-new-horizon-desktop-image-only.png">Download</a>
       </div>
     </div>
   </div>

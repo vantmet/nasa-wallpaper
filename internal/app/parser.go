@@ -22,18 +22,11 @@ type ScrapedVariant struct {
 }
 
 func fetchVariants(ctx context.Context, client *http.Client, pageURL string) ([]ScrapedVariant, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
+	resp, err := httpGet(ctx, client, pageURL)
 	if err != nil {
-		return nil, fmt.Errorf("build page request: %w", err)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("fetch page: %w", err)
+		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("fetch page: unexpected status %s", resp.Status)
-	}
 	return parseVariants(resp.Body)
 }
 
@@ -57,6 +50,8 @@ func parseVariants(r io.Reader) ([]ScrapedVariant, error) {
 					currentWallpaper = ""
 				} else if wp, ok := parseWallpaperHeading(text); ok {
 					currentWallpaper = wp
+				} else {
+					currentWallpaper = ""
 				}
 			}
 			if n.Data == "div" && hasClass(n, "hds-file-list-row") {
@@ -106,7 +101,7 @@ func parseRow(row *html.Node, monthDrop, wallpaper string) (ScrapedVariant, bool
 	}
 	walk(row)
 
-	if v.URL == "" || v.Variant == "" {
+	if v.MonthDrop == "" || v.Wallpaper == "" || v.URL == "" || v.Variant == "" {
 		return ScrapedVariant{}, false
 	}
 	return v, true

@@ -16,11 +16,9 @@ const DefaultPageURL = "https://www.nasa.gov/international-space-station/desktop
 
 // Options configures external dependencies and environment overrides for Run.
 type Options struct {
-	PageURL      string
-	HTTPClient   *http.Client
-	HomeDir      string
-	XDGStateHome string
-	Now          func() time.Time
+	PageURL    string
+	HTTPClient *http.Client
+	HomeDir    string
 }
 
 // Run executes a single-shot wallpaper Sync using CLI args and external options.
@@ -45,16 +43,7 @@ func Run(ctx context.Context, args []string, opts Options, stdout, stderr io.Wri
 		targetDir = expandHome(fs.Arg(0), opts.HomeDir)
 	}
 
-	stateFile := *stateFileFlag
-	if stateFile == "" {
-		stateBase := opts.XDGStateHome
-		if stateBase == "" {
-			stateBase = filepath.Join(opts.HomeDir, ".local", "state")
-		}
-		stateFile = filepath.Join(stateBase, "nasa-wallpapers", "ledger.json")
-	} else {
-		stateFile = expandHome(stateFile, opts.HomeDir)
-	}
+	stateFile := resolveStateFile(*stateFileFlag, opts.HomeDir)
 
 	variants, err := fetchVariants(ctx, opts.HTTPClient, opts.PageURL)
 	if err != nil {
@@ -79,35 +68,25 @@ func Run(ctx context.Context, args []string, opts Options, stdout, stderr io.Wri
 			continue
 		}
 		found++
-		if _, ok := ledger.Entries[v.URL]; ok {
+		if ledger.Has(v.URL) {
 			skipped++
 			continue
 		}
 
-		filename := buildFilename(v, opts.Now())
+		filename := buildFilename(v, time.Now())
 		destPath := filepath.Join(targetDir, filename)
 		if err := downloadFile(ctx, opts.HTTPClient, v.URL, destPath); err != nil {
 			return err
 		}
 
-		ledger.Entries[v.URL] = LedgerEntry{
-			MonthDrop:   v.MonthDrop,
-			Wallpaper:   v.Wallpaper,
-			Variant:     v.Variant,
-			PublishDate: v.PublishDate,
-			SizeLabel:   v.SizeLabel,
-			AltText:     v.AltText,
-			URL:         v.URL,
-			LocalFile:   filename,
-			SyncedAt:    opts.Now().UTC().Format(time.RFC3339),
-		}
+		ledger.Record(v, filename, time.Now())
 		if err := saveLedger(stateFile, ledger); err != nil {
 			return err
 		}
 		downloaded++
 	}
 
-	fmt.Fprintf(stdout, "found=%d skipped=%d downloaded=%d failed=0\n", found, skipped, downloaded)
+	fmt.Fprintf(stdout, "found=%d skipped=%d downloaded=%d\n", found, skipped, downloaded)
 	return nil
 }
 
@@ -125,13 +104,18 @@ func normalizeOptions(opts Options) (Options, error) {
 		}
 		opts.HomeDir = home
 	}
-	if opts.XDGStateHome == "" {
-		opts.XDGStateHome = os.Getenv("XDG_STATE_HOME")
-	}
-	if opts.Now == nil {
-		opts.Now = time.Now
-	}
 	return opts, nil
+}
+
+func resolveStateFile(flagVal, homeDir string) string {
+	if flagVal != "" {
+		return expandHome(flagVal, homeDir)
+	}
+	stateBase := os.Getenv("XDG_STATE_HOME")
+	if stateBase == "" {
+		stateBase = filepath.Join(homeDir, ".local", "state")
+	}
+	return filepath.Join(stateBase, "nasa-wallpapers", "ledger.json")
 }
 
 func expandHome(path, homeDir string) string {
@@ -146,22 +130,33 @@ func expandHome(path, homeDir string) string {
 
 func isDesktopImageOnly(variant string) bool {
 	lower := strings.ToLower(variant)
-	return strings.Contains(lower, "desktop") && strings.Contains(lower, "image only")
+	return !strings.Contains(lower, "mobile") &&
+		strings.Contains(lower, "desktop") &&
+		strings.Contains(lower, "image only")
 }
 
-func downloadFile(ctx context.Context, client *http.Client, rawURL, destPath string) error {
+func httpGet(ctx context.Context, client *http.Client, rawURL string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return fmt.Errorf("build download request: %w", err)
+		return nil, fmt.Errorf("build request for %s: %w", rawURL, err)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("download %s: %w", rawURL, err)
+		return nil, fmt.Errorf("request %s: %w", rawURL, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("request %s: unexpected status %s", rawURL, resp.Status)
+	}
+	return resp, nil
+}
+
+func downloadFile(ctx context.Context, client *http.Client, rawURL, destPath string) error {
+	resp, err := httpGet(ctx, client, rawURL)
+	if err != nil {
+		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download %s: unexpected status %s", rawURL, resp.Status)
-	}
 
 	if err := writeAtomic(destPath, ".nasa-wallpapers-*.tmp", resp.Body); err != nil {
 		return fmt.Errorf("write %s: %w", destPath, err)

@@ -6,11 +6,33 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 )
 
 // SyncLedger records every Variant already downloaded across runs.
 type SyncLedger struct {
 	Entries map[string]LedgerEntry `json:"entries"`
+}
+
+// Has reports whether a Variant URL is already recorded in the Sync Ledger.
+func (l SyncLedger) Has(url string) bool {
+	_, ok := l.Entries[url]
+	return ok
+}
+
+// Record stores a downloaded Variant and its scraped metadata in the Sync Ledger.
+func (l *SyncLedger) Record(v ScrapedVariant, localFile string, syncedAt time.Time) {
+	l.Entries[v.URL] = LedgerEntry{
+		MonthDrop:   v.MonthDrop,
+		Wallpaper:   v.Wallpaper,
+		Variant:     v.Variant,
+		PublishDate: v.PublishDate,
+		SizeLabel:   v.SizeLabel,
+		AltText:     v.AltText,
+		URL:         v.URL,
+		LocalFile:   localFile,
+		SyncedAt:    syncedAt.UTC().Format(time.RFC3339),
+	}
 }
 
 // LedgerEntry stores a synced Variant's URL key and scraped metadata.
